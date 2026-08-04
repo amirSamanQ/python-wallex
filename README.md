@@ -31,7 +31,7 @@ cd python-wallex
 pip install -r requirements.txt
 ```
 
-Core SDK dependencies: `requests`, `pyotp`.
+Core SDK dependency: `requests`.
 The streamer additionally needs: `websocket-client`, `fastapi`, `uvicorn`.
 
 ---
@@ -67,23 +67,16 @@ tmn_free  = wlx.get_balance("TMN",  free=True)   # available Toman
 
 ## Authentication
 
-Most private endpoints authenticate with an **API key** sent in the
-`X-API-Key` header. Set it once after importing the module:
+Private endpoints authenticate with an **API key** sent in the `X-API-Key`
+header. Set it once after importing the module:
 
 ```python
 import wallex as wlx
 wlx.wallex_api_key = "YOUR_API_KEY"
 ```
 
-Two endpoints use different auth:
-
-* `tmn_withdraw(...)` also needs a **TOTP** two-factor code, generated from
-  your own TOTP secret key (passed as an argument).
-* `get_money_deposits(...)` uses a **Bearer token** instead of `X-API-Key`
-  (passed as an argument).
-
-> ⚠️ **Never hardcode API keys, TOTP secrets or bearer tokens in source
-> control.** Load them from environment variables or a secrets file at runtime.
+> ⚠️ **Never hardcode API keys in source control.** Load them from environment
+> variables or a secrets file at runtime.
 
 ---
 
@@ -223,49 +216,6 @@ if res.get("success"):
 usdt_free  = wlx.get_balance("USDT", free=True)
 tmn_total  = wlx.get_balance("TMN",  free=False)
 all_bals   = wlx.get_balance()
-```
-
----
-
-### Wallet (deposits / withdrawals)
-
-#### `withdraw(coin, network, value, wallet_add, memo=None) -> dict`
-
-Requests a crypto withdrawal. Pass `memo` for networks that require a tag.
-
-```python
-wlx.withdraw(coin="USDT", network="TRC20", value=100,
-             wallet_add="T...address...")
-```
-
-#### `tmn_withdraw(value, identifier, secret_key, agent='jibit') -> requests.Response`
-
-Requests a Toman withdrawal via a bank/agent transfer. Requires a TOTP 2FA
-code, generated from your own `secret_key`.
-
-```python
-resp = wlx.tmn_withdraw(
-    value=1_000_000,
-    identifier="YOUR_ACCOUNT_IDENTIFIER",
-    secret_key="YOUR_TOTP_SECRET",   # keep this out of source control
-)
-```
-
-#### `get_withdrawals() -> dict`
-
-Returns crypto withdrawal history.
-(`get_withdras` is kept as a backwards-compatible alias.)
-
-#### `get_deposits() -> dict`
-
-Returns crypto deposit history.
-
-#### `get_money_deposits(bearer_token, per_page=None, page=None) -> requests.Response`
-
-Returns Toman deposit history. Authenticates with a Bearer token.
-
-```python
-resp = wlx.get_money_deposits(bearer_token="YOUR_BEARER_TOKEN", per_page=20, page=1)
 ```
 
 ---

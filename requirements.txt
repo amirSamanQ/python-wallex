@@ -1,5 +1,4 @@
 requests
-pyotp
 # Only needed for price_streamer_wlx.py (WebSocket streamer + local API):
 websocket-client
 fastapi
