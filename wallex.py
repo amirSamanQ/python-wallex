@@ -24,6 +24,7 @@ Notes
 """
 
 import time
+from decimal import Decimal, ROUND_DOWN
 
 import requests
 
@@ -35,6 +36,9 @@ wallex_api_key = None
 
 # Base URL for the Wallex REST API.
 BASE_URL = "https://api.wallex.ir"
+
+# Seconds to wait for a response before a request is considered failed.
+REQUEST_TIMEOUT = 15
 
 
 # =====================================================================
@@ -50,7 +54,7 @@ def get_quantity_precision(market):
         dict: {'q': <quantity precision>, 'p': <price precision>}
     """
     url = f'{BASE_URL}/v1/markets'
-    res = requests.get(url).json()['result']['symbols'][market]
+    res = requests.get(url, timeout=REQUEST_TIMEOUT).json()['result']['symbols'][market]
     quantity_precision = res['stepSize']
     price_precision = res['tickSize']
     return {'q': quantity_precision, 'p': price_precision}
@@ -72,7 +76,7 @@ def get_best_bid_ask(market, count=2):
     attempt = 0
     while attempt < 10:
         try:
-            res = requests.get(url).json()
+            res = requests.get(url, timeout=REQUEST_TIMEOUT).json()
             break
         except Exception:
             attempt += 1
@@ -111,7 +115,8 @@ def new_order(side,
               market,
               price=None,
               order_type='LIMIT',
-              clientOrderId=None):
+              clientOrderId=None,
+              max_attempts=1):
     """Place a new order (LIMIT by default).
 
     Quantity and price are rounded to the market's precision before sending.
@@ -123,6 +128,9 @@ def new_order(side,
         price (float): Limit price (required for LIMIT orders).
         order_type (str): "LIMIT" or "MARKET".
         clientOrderId (str): Optional client-side order id.
+        max_attempts (int): How many times to send the order when the request
+            fails. A failed request may still have reached the exchange, so any
+            value above 1 can place the same order more than once.
 
     Returns:
         dict: The API response. On repeated failure returns
@@ -130,7 +138,9 @@ def new_order(side,
     """
     quantity_precision, price_precision = get_quantity_precision(market).values()
     if quantity_precision != 0:
-        quantity = round(int(quantity * (10 ** quantity_precision)) / (10 ** quantity_precision), quantity_precision)
+        # Decimal avoids float errors such as int(0.29 * 100) == 28.
+        step = Decimal(1).scaleb(-quantity_precision)
+        quantity = float(Decimal(str(quantity)).quantize(step, rounding=ROUND_DOWN))
     else:
         quantity = int(quantity)
     if price_precision != 0 and order_type == 'LIMIT':
@@ -161,15 +171,15 @@ def new_order(side,
     head = {'X-API-Key': wallex_api_key}
     url = f'{BASE_URL}/v1/account/orders'
     attempt = 0
-    while attempt < 10:
+    while attempt < max_attempts:
         try:
-            result = requests.post(url, headers=head, json=data)
+            result = requests.post(url, headers=head, json=data, timeout=REQUEST_TIMEOUT)
             break
         except Exception:
             attempt += 1
             print("ERROR while placing order on Wallex! attempt count:", attempt)
             time.sleep(1.5)
-    if attempt == 10:
+    if attempt == max_attempts:
         return 'server_error', 'server_error'
 
     result = result.json()
@@ -217,7 +227,7 @@ def new_order_market(side,
     }
     head = {'X-API-Key': wallex_api_key}
     url = f'{BASE_URL}/v1/account/orders'
-    result = requests.post(url, json=data, headers=head)
+    result = requests.post(url, json=data, headers=head, timeout=REQUEST_TIMEOUT)
     result = result.json()
     return result
 
@@ -233,7 +243,7 @@ def get_wallex_open_orders(market=None):
     """
     head = {'X-API-Key': wallex_api_key}
     url = f'{BASE_URL}/v1/account/openOrders'
-    a = requests.get(url, headers=head).json()['result']['orders']
+    a = requests.get(url, headers=head, timeout=REQUEST_TIMEOUT).json()['result']['orders']
     if market:
         a = list(filter(lambda x: x['symbol'] == market, a))
     return a
@@ -268,7 +278,7 @@ def check_order(orderId):
     try_count = 0
     while try_count < 10:
         try:
-            result = requests.get(url, headers=head).json()
+            result = requests.get(url, headers=head, timeout=REQUEST_TIMEOUT).json()
             return result
         except Exception:
             try_count += 1
@@ -311,7 +321,7 @@ def get_balance(symbol=None, free=True):
     """
     url = f'{BASE_URL}/v1/account/balances'
     head = {'X-API-Key': wallex_api_key}
-    result = requests.get(url, headers=head)
+    result = requests.get(url, headers=head, timeout=REQUEST_TIMEOUT)
     result = result.json()['result']['balances']
 
     if symbol is not None:
@@ -328,36 +338,33 @@ def get_balance(symbol=None, free=True):
 def cancel_order_wallex(orderId):
     """Cancel an order by its id, retrying on transient errors.
 
-    If the API responds with a non-final result, the call retries recursively
-    after a short delay until the order is confirmed cancelled or not found.
+    Retries up to 15 times until the order is confirmed cancelled or not found.
 
     Returns:
-        dict: The API response.
+        dict: The last API response, or the string 'server error' if no
+        response was received at all.
     """
     head = {'X-API-Key': wallex_api_key}
     url = f'{BASE_URL}/v1/account/orders/' + orderId
-    try_count = 0
-    while try_count < 15:
+    result = 'server error'
+    for _ in range(15):
         try:
-            result = requests.delete(url, headers=head)
-            break
+            result = requests.delete(url, headers=head, timeout=REQUEST_TIMEOUT).json()
         except Exception:
-            try_count += 1
-    if try_count == 15:
-        print('server error')
-        return 'server error'
-    result = result.json()
+            time.sleep(.5)
+            continue
 
-    # 'لغو' is the Persian word for "cancelled" that the API returns on success.
-    if ('لغو' in result['message'] or result['success'] or (result['result'] and not result['result'].get('active'))):
-        return result
-    elif result['message'] == 'Not Found':
-        print("The order id is not correct!")
-        return result
-    else:
+        message = result.get('message') or ''
+        order = result.get('result')
+        # 'لغو' is the Persian word for "cancelled" that the API returns on success.
+        if 'لغو' in message or result.get('success') or (order and not order.get('active')):
+            return result
+        if message == 'Not Found':
+            print("The order id is not correct!")
+            return result
         print(result)
         time.sleep(.5)
-        cancel_order_wallex(orderId)
+    return result
 # Example return:
 # {'result': {'symbol': 'TONUSDT',
 #   'type': 'LIMIT',

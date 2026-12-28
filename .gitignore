@@ -9,3 +9,4 @@ env/
 *.csv
 .idea/
 .vscode/
+state_*.json*

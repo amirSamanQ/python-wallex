@@ -19,6 +19,7 @@ retry logic for transient network errors.
 |------|-------------|
 | `wallex.py` | The core SDK — REST wrappers for market data, trading and wallet endpoints. |
 | `price_streamer_wlx.py` | Optional real-time depth streamer over WebSocket, exposing a small local HTTP API. |
+| `market_maker.py` | Inventory-bounded trading bot for a single market. |
 | `requirements.txt` | Python dependencies. |
 
 ---
@@ -124,10 +125,13 @@ Returns recent public trades for a market. Retries up to 20 times on error.
 
 ### Trading (private)
 
-#### `new_order(side, quantity, market, price=None, order_type='LIMIT', clientOrderId=None) -> dict`
+#### `new_order(side, quantity, market, price=None, order_type='LIMIT', clientOrderId=None, max_attempts=1) -> dict`
 
 Places an order. Quantity and price are automatically rounded to the market's
-precision. Returns `('server_error', 'server_error')` on repeated failure.
+precision. Returns `('server_error', 'server_error')` when the request fails.
+
+A failed request may still have reached the exchange, so the order is sent only
+once by default. Raising `max_attempts` can place the same order more than once.
 
 ```python
 r = wlx.new_order(side="sell", quantity=4, market="TONUSDT", price=5.0)
@@ -193,8 +197,8 @@ open_orders = wlx.get_wallex_open_orders("DOGEUSDT")
 
 #### `cancel_order_wallex(orderId) -> dict`
 
-Cancels an order by id, with retries. On a non-final response it retries
-recursively until the order is confirmed cancelled or reported as not found.
+Cancels an order by id. Retries up to 15 times until the order is confirmed
+cancelled or reported as not found, and returns the last response.
 
 ```python
 res = wlx.cancel_order_wallex(order_id)
@@ -251,6 +255,33 @@ curl http://127.0.0.1:9101/depth/BTCTMN
 Returns `404` with `{"error": "No data for <MARKET>"}` if the market has not
 been received yet. Edit `WALLEX_MARKETS` in the file to change the subscription
 list.
+
+---
+
+## Trading bot
+
+`market_maker.py` keeps the balance of one coin between `--lower` and `--upper`:
+
+* **Inside the range:** buys `--order-size` one tick above the best bid, then
+  sells `--order-size` at the best bid.
+* **Outside the range:** trades the distance back to the middle of the range,
+  selling at the best bid or buying at the best ask.
+* **Volume limit:** once `--max-buy-volume` coins were bought within the last
+  `--window-days` days, trading stops until that figure falls to half.
+
+Each order gets `--wait` seconds, then the rest is cancelled. Buying above the
+best bid and selling at it loses at least one tick plus fees per round if the
+price does not move.
+
+```bash
+export WALLEX_API_KEY="YOUR_API_KEY"
+python market_maker.py --base TON --quote TMN --lower 10 --upper 20 \
+    --order-size 1 --wait 30 --window-days 1 --max-buy-volume 100
+```
+
+This only prints the orders. Add `--live` to send them. In live mode the bought
+volume and the open order are kept in `state_<MARKET>.json`, so do not delete
+that file between runs, and run only one bot per market.
 
 ---
 
