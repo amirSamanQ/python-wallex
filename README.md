@@ -260,28 +260,55 @@ list.
 
 ## Trading bot
 
-`market_maker.py` keeps the balance of one coin between `--lower` and `--upper`:
+`market_maker.py` keeps the balance of one coin between `LOWER` and `UPPER`:
 
-* **Inside the range:** buys `--order-size` one tick above the best bid, then
-  sells `--order-size` at the best bid.
+* **Inside the range:** buys `ORDER_QTY_BASE` one tick above the best bid, then
+  sells `ORDER_QTY_BASE` at the best bid.
 * **Outside the range:** trades the distance back to the middle of the range,
   selling at the best bid or buying at the best ask.
-* **Volume limit:** once `--max-buy-volume` coins were bought within the last
-  `--window-days` days, trading stops until that figure falls to half.
+* **Volume limit:** once `MAX_BUY_VOLUME` coins were bought within the last
+  `WINDOW_DAYS` days, trading stops until that figure falls to half.
 
-Each order gets `--wait` seconds, then the rest is cancelled. Buying above the
+Each order gets `WAIT_S` seconds, then the rest is cancelled. Buying above the
 best bid and selling at it loses at least one tick plus fees per round if the
 price does not move.
 
-```bash
-export WALLEX_API_KEY="YOUR_API_KEY"
-python market_maker.py --base TON --quote TMN --lower 10 --upper 20 \
-    --order-size 1 --wait 30 --window-days 1 --max-buy-volume 100
+### Accounts and PM2
+
+Every account is a folder in `accounts/`. Copy the example and name the copy
+after the account:
+
+```powershell
+Copy-Item -Recurse .\accounts\example .\accounts\myaccount
+Copy-Item .\accounts\myaccount\key.example.json .\accounts\myaccount\key.json
+# put the API key in key.json and set the parameters in config.json
+pm2 start .\accounts\myaccount\ecosystem.config.js
+pm2 logs myaccount-ton_mm
 ```
 
-This only prints the orders. Add `--live` to send them. In live mode the bought
-volume and the open order are kept in `state_<MARKET>.json`, so do not delete
-that file between runs, and run only one bot per market.
+Git ignores every account folder except `example`, so keys and settings stay on
+the server.
+
+Each section of `config.json` becomes one PM2 process named
+`<account>-<section>`. Add a section to trade another coin.
+
+| Key | Meaning |
+|-----|---------|
+| `ENABLED` | `false` leaves the section out of PM2 (optional). |
+| `DRY_RUN` | `true` only logs the orders, `false` sends them. |
+| `BASE_ASSET`, `QUOTE_ASSET` | The market, e.g. `TON` and `TMN`. |
+| `LOWER`, `UPPER` | Allowed range of the coin balance. |
+| `ORDER_QTY_BASE` | Coins per normal order. |
+| `WAIT_S` | Seconds an order may stay open. |
+| `WINDOW_DAYS`, `MAX_BUY_VOLUME` | Volume limit: coins bought per window. |
+
+After changing a value run `pm2 restart myaccount-ton_mm`. After adding a
+section run `pm2 start` on the ecosystem file again. If `python` is not in the
+PATH, set `WALLEX_PYTHON` to the full path of `python.exe` first.
+
+On Windows, PM2 ends the process at once, so `pm2 stop` can leave one order
+open on the exchange. The next start cancels it. The bought volume and the open
+order are kept in `accounts/<account>/data/`, so do not delete that folder.
 
 ---
 

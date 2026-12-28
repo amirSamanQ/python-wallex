@@ -9,4 +9,10 @@ env/
 *.csv
 .idea/
 .vscode/
-state_*.json*
+# Accounts stay on the server: this repository is public.
+accounts/*
+!accounts/example/
+key.json
+logs/
+data/
+node_modules/

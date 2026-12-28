@@ -1,0 +1,14 @@
+{
+  "ton_mm": {
+    "ENABLED": true,
+    "DRY_RUN": true,
+    "BASE_ASSET": "TON",
+    "QUOTE_ASSET": "TMN",
+    "LOWER": 10,
+    "UPPER": 20,
+    "ORDER_QTY_BASE": 1,
+    "WAIT_S": 30,
+    "WINDOW_DAYS": 1,
+    "MAX_BUY_VOLUME": 100
+  }
+}

@@ -6,22 +6,24 @@ An inventory-bounded trading bot for a single Wallex market.
 
 Each cycle:
 
-1. Volume limit: if the coins bought during the last `--window-days` days reach
-   `--max-buy-volume`, all trading stops until that figure falls to half.
-2. Outside [lower, upper]: trade the distance back to the middle of the range,
+1. Volume limit: if the coins bought during the last WINDOW_DAYS days reach
+   MAX_BUY_VOLUME, all trading stops until that figure falls to half.
+2. Outside [LOWER, UPPER]: trade the distance back to the middle of the range,
    selling at the best bid or buying at the best ask.
-3. Inside [lower, upper]: buy `--order-size` one tick above the best bid, then
-   sell `--order-size` at the best bid.
+3. Inside [LOWER, UPPER]: buy ORDER_QTY_BASE one tick above the best bid, then
+   sell ORDER_QTY_BASE at the best bid.
 
-Every order gets `--wait` seconds to fill. What is left is cancelled and the
+Every order gets WAIT_S seconds to fill. What is left is cancelled and the
 balance is read again before the next order. Only one order is ever open, so
 the sell can never match the bot's own buy.
 
-Without --live nothing is sent: the bot only prints the orders it would place.
+The parameters come from one section of accounts/<account>/config.json and the
+API key from key.json in the same folder. While DRY_RUN is true nothing is
+sent: the bot only prints the orders it would place.
 
-    export WALLEX_API_KEY=...
-    python market_maker.py --base TON --quote TMN --lower 10 --upper 20 \\
-        --order-size 1 --wait 30 --window-days 1 --max-buy-volume 100
+PM2 normally starts it (see pm2/app-factory.js). To run it by hand:
+
+    python market_maker.py --config accounts/<account>/config.json --section ton_mm
 """
 
 import argparse
@@ -30,8 +32,11 @@ import logging
 import math
 import os
 import signal
+import sys
 import time
 from decimal import Decimal, ROUND_DOWN
+from pathlib import Path
+from types import SimpleNamespace
 
 import wallex as wlx
 
@@ -77,11 +82,15 @@ class MarketMaker:
         self.state = state
         self.market = cfg.base + cfg.quote
         self.center = (cfg.lower + cfg.upper) / 2
+        self.qty_step = None  # both are loaded by the first cycle
+        self.tick = None
+
+    # ---------------------------------------------------------- exchange data
+
+    def load_precision(self):
         precision = wlx.get_quantity_precision(self.market)
         self.qty_step = Decimal(1).scaleb(-int(precision["q"]))
         self.tick = Decimal(1).scaleb(-int(precision["p"]))
-
-    # ---------------------------------------------------------- exchange data
 
     def balance(self, symbol, free=False):
         return Decimal(str(wlx.get_balance(symbol, free=free)))
@@ -234,6 +243,8 @@ class MarketMaker:
     def cycle(self):
         """Run one cycle and return how many seconds to sleep after it."""
         self.settle()
+        if self.tick is None:
+            self.load_precision()
         if self.volume_limit_active():
             return PAUSED_SECONDS
 
@@ -275,35 +286,93 @@ class MarketMaker:
             self.settle()
 
 
-def parse_args(argv=None):
-    p = argparse.ArgumentParser(description="Inventory-bounded trading bot for one Wallex market.")
-    p.add_argument("--base", required=True, help="coin to trade, e.g. TON")
-    p.add_argument("--quote", default="TMN", help="TMN or USDT (default: TMN)")
-    p.add_argument("--lower", type=Decimal, required=True, help="lower bound of the coin balance")
-    p.add_argument("--upper", type=Decimal, required=True, help="upper bound of the coin balance")
-    p.add_argument("--order-size", type=Decimal, required=True, help="coins per normal order")
-    p.add_argument("--wait", type=float, default=30, help="seconds an order may stay open (default: 30)")
-    p.add_argument("--window-days", type=float, required=True, help="length of the volume window in days")
-    p.add_argument("--max-buy-volume", type=Decimal, required=True, help="most coins bought in the window")
-    p.add_argument("--live", action="store_true", help="send real orders")
-    cfg = p.parse_args(argv)
+# Config key -> attribute name and type. All are required except ENABLED, which
+# only pm2/app-factory.js uses.
+CONFIG_KEYS = {
+    "BASE_ASSET": ("base", str),
+    "QUOTE_ASSET": ("quote", str),
+    "LOWER": ("lower", Decimal),
+    "UPPER": ("upper", Decimal),
+    "ORDER_QTY_BASE": ("order_size", Decimal),
+    "WAIT_S": ("wait", float),
+    "WINDOW_DAYS": ("window_days", float),
+    "MAX_BUY_VOLUME": ("max_buy_volume", Decimal),
+}
+
+
+def read_json(path):
+    # utf-8-sig also accepts files saved by Windows Notepad.
+    with open(path, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def load_config(path, section):
+    sections = read_json(path)
+    if section not in sections:
+        raise SystemExit(f"{path}: no section {section!r}, only {list(sections)}")
+    raw = sections[section]
+
+    expected = set(CONFIG_KEYS) | {"DRY_RUN"}
+    missing = expected - set(raw)
+    unknown = set(raw) - expected - {"ENABLED"}
+    if missing or unknown:
+        raise SystemExit(f"{section}: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}")
+    if not isinstance(raw["DRY_RUN"], bool):
+        raise SystemExit(f"{section}: DRY_RUN must be true or false, without quotes")
+
+    values = {}
+    for key, (name, kind) in CONFIG_KEYS.items():
+        try:
+            values[name] = kind(str(raw[key]))
+        except (ArithmeticError, ValueError):
+            raise SystemExit(f"{section}: {key} is not a number: {raw[key]!r}")
+        if kind is not str and not math.isfinite(values[name]):
+            raise SystemExit(f"{section}: {key} is not a number: {raw[key]!r}")
+    cfg = SimpleNamespace(live=not raw["DRY_RUN"], **values)
+
     if not 0 <= cfg.lower < cfg.upper:
-        p.error("--lower must be at least 0 and below --upper")
+        raise SystemExit(f"{section}: LOWER must be at least 0 and below UPPER")
     if min(cfg.order_size, cfg.max_buy_volume) <= 0 or min(cfg.wait, cfg.window_days) <= 0:
-        p.error("--order-size, --wait, --window-days and --max-buy-volume must be positive")
+        raise SystemExit(f"{section}: ORDER_QTY_BASE, WAIT_S, WINDOW_DAYS and MAX_BUY_VOLUME must be positive")
     return cfg
 
 
+def load_api_key(path):
+    if not os.path.exists(path):
+        raise SystemExit(f"{path} not found: copy key.example.json to key.json and put the API key in it")
+    key = read_json(path)["wallex"]["api_key"].strip()
+    if not key or key == "paste here":
+        raise SystemExit(f"{path}: put the Wallex API key in it first")
+    return key
+
+
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    cfg = parse_args()
-    wlx.wallex_api_key = os.environ.get("WALLEX_API_KEY")
-    if not wlx.wallex_api_key:
-        raise SystemExit("Set the WALLEX_API_KEY environment variable first.")
-    # Stop cleanly, cancelling the open order, on `kill` as well as on Ctrl+C.
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    state = State(f"state_{cfg.base}{cfg.quote}.json" if cfg.live else None)
-    MarketMaker(cfg, state).run()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", line_buffering=True)
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+    p = argparse.ArgumentParser(description="Inventory-bounded trading bot for one Wallex market.")
+    p.add_argument("--config", default=os.environ.get("CONFIG_FILE"), help="path of config.json")
+    p.add_argument("--section", default=os.environ.get("CONFIG_SECTION"), help="section to run")
+    args = p.parse_args()
+    if not args.config or not args.section:
+        p.error("--config and --section are required")
+
+    account_dir = Path(args.config).resolve().parent
+    cfg = load_config(args.config, args.section)
+    wlx.wallex_api_key = load_api_key(account_dir / "key.json")
+
+    state_file = None
+    if cfg.live:
+        data_dir = account_dir / "data"
+        data_dir.mkdir(exist_ok=True)
+        state_file = str(data_dir / f"state_{cfg.base}{cfg.quote}.json")
+
+    # PM2 stops with SIGINT and `kill` with SIGTERM: cancel the open order first.
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.default_int_handler)
+    MarketMaker(cfg, State(state_file)).run()
 
 
 if __name__ == "__main__":
